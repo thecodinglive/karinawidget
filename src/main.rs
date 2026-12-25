@@ -76,8 +76,32 @@ struct KarinaApp {
     _hotkeys: Option<GlobalHotKeyManager>,
 }
 
+/// egui's default font has no Korean glyphs, so borrow the macOS system
+/// font at runtime instead of embedding one and bloating the binary.
+fn install_korean_font(ctx: &egui::Context) {
+    const CANDIDATES: [&str; 2] = [
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+    ];
+    for path in CANDIDATES {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "korean".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                family.insert(0, "korean".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+}
+
 impl KarinaApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_korean_font(&cc.egui_ctx);
         let config = Config::parse(CONFIG);
         let image = image::load_from_memory(include_bytes!("../assets/atlas.webp"))
             .expect("assets/atlas.webp decode")
