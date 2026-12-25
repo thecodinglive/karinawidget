@@ -1,0 +1,10 @@
+/target
+*.app
+# 미디어는 저장소에 넣지 않는다
+assets/atlas.webp
+assets/config.toml
+frames/
+*.mp4
+*.mov
+*.webm
+*.gif

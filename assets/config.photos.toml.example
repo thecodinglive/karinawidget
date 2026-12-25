@@ -1,0 +1,6 @@
+mode = "photos"
+frame_count = 10
+cols = 5
+frame_w = 360
+frame_h = 640
+rotate_secs = 5

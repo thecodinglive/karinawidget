@@ -1,0 +1,6 @@
+mode = "video"
+frame_count = 152
+cols = 13
+frame_w = 270
+frame_h = 480
+fps = 20
