@@ -96,9 +96,11 @@ impl KarinaApp {
             let passthrough = HotKey::new(Some(Modifiers::ALT), Code::KeyL);
             let next = HotKey::new(Some(Modifiers::ALT), Code::KeyN);
             let (toggle_id, passthrough_id, next_id) = (toggle.id(), passthrough.id(), next.id());
-            let _ = manager.register(toggle);
-            let _ = manager.register(passthrough);
-            let _ = manager.register(next);
+            for hotkey in [toggle, passthrough, next] {
+                if let Err(err) = manager.register(hotkey) {
+                    eprintln!("hotkey register failed: {err}");
+                }
+            }
 
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
@@ -187,6 +189,27 @@ impl eframe::App for KarinaApp {
             }
         }
 
+        // Fallback: Option+K/L/N while the widget window has focus,
+        // in case global hotkey registration is unavailable.
+        let (alt_k, alt_l, alt_n) = ctx.input(|i| {
+            (
+                i.modifiers.alt && i.key_pressed(egui::Key::K),
+                i.modifiers.alt && i.key_pressed(egui::Key::L),
+                i.modifiers.alt && i.key_pressed(egui::Key::N),
+            )
+        });
+        if alt_k {
+            self.visible = !self.visible;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.visible));
+        }
+        if alt_l {
+            self.passthrough = !self.passthrough;
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(self.passthrough));
+        }
+        if alt_n {
+            self.photo_offset += 1;
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -194,7 +217,7 @@ impl eframe::App for KarinaApp {
                 let response =
                     ui.interact(rect, ui.id().with("karina-drag"), egui::Sense::click_and_drag());
 
-                if response.drag_started() {
+                if response.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 if response.clicked() && self.config.mode == Mode::Photos {
