@@ -2,11 +2,31 @@
 name = "karinawidget"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95"
 
 [dependencies]
-eframe = "0.32"
+# Keep the glow renderer explicit: the current eframe default is wgpu, whose
+# Windows DX12 swapchain does not provide the per-pixel transparency this
+# widget needs without extra DirectComposition setup.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 global-hotkey = "0.7"
 image = { version = "0.25", default-features = false, features = ["webp"] }
+
+# eframe's glow backend needs a winit backend on Linux. macOS and Windows use
+# their native winit backends and do not need these features.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Same winit line as eframe 0.38; used only for the Windows shadow switch.
+winit = { version = "0.30", default-features = false }
 
 [profile.release]
 opt-level = 3

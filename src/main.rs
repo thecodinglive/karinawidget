@@ -1,3 +1,6 @@
+// A GUI widget must not open a console window on Windows.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use eframe::egui;
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
@@ -11,6 +14,11 @@ use std::{
 // assets/config.toml is embedded at build time together with assets/atlas.webp.
 // See README.md for how to prepare both files from a video or from photos.
 const CONFIG: &str = include_str!("../assets/config.toml");
+
+#[cfg(target_os = "macos")]
+const MODIFIER_LABEL: &str = "Option";
+#[cfg(not(target_os = "macos"))]
+const MODIFIER_LABEL: &str = "Alt";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -37,21 +45,20 @@ impl Config {
                 (k.trim() == key).then(|| v.trim().trim_matches('"'))
             })
         };
-        let num = |key: &str, default: f32| {
-            get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
-        };
+        let num =
+            |key: &str, default: f32| get(key).and_then(|v| v.parse().ok()).unwrap_or(default);
         Self {
             mode: if get("mode") == Some("photos") {
                 Mode::Photos
             } else {
                 Mode::Video
             },
-            frame_count: num("frame_count", 1.0) as usize,
-            cols: num("cols", 1.0) as usize,
-            frame_w: num("frame_w", 360.0),
-            frame_h: num("frame_h", 640.0),
-            fps: num("fps", 20.0),
-            rotate_secs: num("rotate_secs", 5.0),
+            frame_count: (num("frame_count", 1.0) as usize).max(1),
+            cols: (num("cols", 1.0) as usize).max(1),
+            frame_w: num("frame_w", 360.0).max(1.0),
+            frame_h: num("frame_h", 640.0).max(1.0),
+            fps: num("fps", 20.0).max(0.1),
+            rotate_secs: num("rotate_secs", 5.0).max(0.1),
         }
     }
 }
@@ -78,6 +85,9 @@ struct KarinaApp {
 
 impl KarinaApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "windows")]
+        setup_windows_window(cc);
+
         let config = Config::parse(CONFIG);
         let image = image::load_from_memory(include_bytes!("../assets/atlas.webp"))
             .expect("assets/atlas.webp decode")
@@ -85,9 +95,9 @@ impl KarinaApp {
         let (atlas_w, atlas_h) = (image.width() as f32, image.height() as f32);
         let size = [image.width() as usize, image.height() as usize];
         let color_image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-        let texture = cc
-            .egui_ctx
-            .load_texture("karina-atlas", color_image, egui::TextureOptions::LINEAR);
+        let texture =
+            cc.egui_ctx
+                .load_texture("karina-atlas", color_image, egui::TextureOptions::LINEAR);
 
         let (tx, actions) = mpsc::channel();
         let hotkeys = GlobalHotKeyManager::new().ok();
@@ -149,8 +159,7 @@ impl KarinaApp {
                     return 0;
                 }
                 let sequence_len = cfg.frame_count * 2 - 2;
-                let pos =
-                    (self.started.elapsed().as_secs_f32() * cfg.fps) as usize % sequence_len;
+                let pos = (self.started.elapsed().as_secs_f32() * cfg.fps) as usize % sequence_len;
                 if pos < cfg.frame_count {
                     pos
                 } else {
@@ -165,12 +174,86 @@ impl KarinaApp {
     }
 }
 
+/// Windows-only window fixes that eframe's cross-platform options cannot express.
+///
+/// - egui-winit asks winit for an undecorated shadow on Windows. For a fully
+///   transparent widget that shadow leaves a one-pixel strip along the top and
+///   a faint frame, so turn it off through the winit window and ask Windows to
+///   recompute the frame.
+/// - Paint the GDI redirection surface black. With winit's DWM blur-behind
+///   setup for transparent windows, black counts as transparent; the default
+///   surface can otherwise show through as a white rectangle.
+/// - Remove the Windows 11 border colour. This is a no-op where unsupported.
+#[cfg(target_os = "windows")]
+fn setup_windows_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE},
+            Gdi::{GetStockObject, BLACK_BRUSH},
+        },
+        UI::WindowsAndMessaging::{
+            SetClassLongPtrW, SetWindowPos, GCLP_HBRBACKGROUND, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        },
+    };
+    use winit::platform::windows::WindowExtWindows as _;
+
+    if let Some(window) = cc.winit_window() {
+        window.set_undecorated_shadow(false);
+    }
+
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+
+    // SAFETY: hwnd is the live root window owned by eframe/winit for the
+    // duration of this call. The brush is a stock object and must not be
+    // deleted. All other arguments are plain values or point to a local u32
+    // that outlives the DwmSetWindowAttribute call.
+    unsafe {
+        SetClassLongPtrW(
+            hwnd,
+            GCLP_HBRBACKGROUND,
+            GetStockObject(BLACK_BRUSH) as isize,
+        );
+
+        let border_color = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_color as *const u32 as *const core::ffi::c_void,
+            core::mem::size_of::<u32>() as u32,
+        );
+
+        SetWindowPos(
+            hwnd,
+            core::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 impl eframe::App for KarinaApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    // eframe 0.34+ splits the old `update` into `logic` and `ui`. Keeping
+    // hotkey handling in `logic` matters on Windows: while the window is
+    // hidden, eframe still runs logic passes at a throttled rate, so Alt+K
+    // can show the widget again instead of waiting for a redraw that a
+    // hidden window may never receive.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(action) = self.actions.try_recv() {
             match action {
                 Action::ToggleVisible => {
@@ -189,7 +272,7 @@ impl eframe::App for KarinaApp {
             }
         }
 
-        // Fallback: Option+K/L/N while the widget window has focus,
+        // Fallback: Option/Alt+K/L/N while the widget window has focus,
         // in case global hotkey registration is unavailable.
         let (alt_k, alt_l, alt_n) = ctx.input(|i| {
             (
@@ -210,21 +293,32 @@ impl eframe::App for KarinaApp {
             self.photo_offset += 1;
         }
 
+        if self.visible {
+            let interval = match self.config.mode {
+                Mode::Video => 50,
+                Mode::Photos => 250,
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval));
+        }
+    }
+
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
                 let rect = ui.max_rect();
-                let response =
-                    ui.interact(rect, ui.id().with("karina-drag"), egui::Sense::click_and_drag());
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with("karina-drag"),
+                    egui::Sense::click_and_drag(),
+                );
 
                 // Bottom-right corner drag resizes; elsewhere drag moves.
-                let corner = egui::Rect::from_min_max(
-                    rect.max - egui::vec2(36.0, 36.0),
-                    rect.max,
-                );
+                let corner = egui::Rect::from_min_max(rect.max - egui::vec2(36.0, 36.0), rect.max);
                 let corner_response = ui.interact(
                     corner,
-                    ui.id().with("karina-resize"),
+                    ui.scope_id().with("karina-resize"),
                     egui::Sense::drag(),
                 );
                 if corner_response.dragged() {
@@ -255,19 +349,24 @@ impl eframe::App for KarinaApp {
 
                 response.context_menu(|ui| {
                     if self.config.mode == Mode::Photos
-                        && ui.button("Next photo (Option+N)").clicked()
+                        && ui
+                            .button(format!("Next photo ({MODIFIER_LABEL}+N)"))
+                            .clicked()
                     {
                         self.photo_offset += 1;
                         ui.close();
                     }
-                    if ui.button("Toggle click-through (Option+L)").clicked() {
+                    if ui
+                        .button(format!("Toggle click-through ({MODIFIER_LABEL}+L)"))
+                        .clicked()
+                    {
                         self.passthrough = !self.passthrough;
                         ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
                             self.passthrough,
                         ));
                         ui.close();
                     }
-                    if ui.button("Hide (Option+K)").clicked() {
+                    if ui.button(format!("Hide ({MODIFIER_LABEL}+K)")).clicked() {
                         self.visible = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         ui.close();
@@ -294,12 +393,6 @@ impl eframe::App for KarinaApp {
                 ui.painter()
                     .image(self.texture.id(), rect, uv, egui::Color32::WHITE);
             });
-
-        let interval = match self.config.mode {
-            Mode::Video => 50,
-            Mode::Photos => 250,
-        };
-        ctx.request_repaint_after(std::time::Duration::from_millis(interval));
     }
 }
 
@@ -310,11 +403,17 @@ fn main() -> eframe::Result {
         .with_transparent(true)
         .with_decorations(false)
         .with_has_shadow(false)
+        // Windows: no taskbar button. Ignored on macOS, where build-app.sh
+        // sets LSUIElement instead.
+        .with_taskbar(false)
         .with_always_on_top()
         .with_resizable(false);
 
     let options = eframe::NativeOptions {
         viewport,
+        // Pin glow even if someone later enables eframe's wgpu feature:
+        // wgpu's default Windows presentation is opaque.
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
 
