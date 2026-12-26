@@ -217,7 +217,26 @@ impl eframe::App for KarinaApp {
                 let response =
                     ui.interact(rect, ui.id().with("karina-drag"), egui::Sense::click_and_drag());
 
-                if response.drag_started_by(egui::PointerButton::Primary) {
+                // Bottom-right corner drag resizes; elsewhere drag moves.
+                let corner = egui::Rect::from_min_max(
+                    rect.max - egui::vec2(36.0, 36.0),
+                    rect.max,
+                );
+                let corner_response = ui.interact(
+                    corner,
+                    ui.id().with("karina-resize"),
+                    egui::Sense::drag(),
+                );
+                if corner_response.dragged() {
+                    let delta = corner_response.drag_delta();
+                    let height = (rect.height() + delta.y).clamp(160.0, 900.0);
+                    let width = height * (self.config.frame_w / self.config.frame_h);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        width, height,
+                    )));
+                } else if response.drag_started_by(egui::PointerButton::Primary)
+                    && !corner_response.hovered()
+                {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 if response.clicked() && self.config.mode == Mode::Photos {
